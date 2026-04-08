@@ -350,7 +350,7 @@ namespace Community.PowerToys.Run.Plugin.QuickAI
             }
 
             var headerGroup = new TableRowGroup();
-            headerGroup.Rows.Add(CreateTableRow(rows[0], columnCount, textColor, codeBgColor, borderColor, true));
+            headerGroup.Rows.Add(CreateTableRow(rows[0], columnCount, textColor, new SolidColorBrush(codeBgColor), borderColor, true));
             table.RowGroups.Add(headerGroup);
 
             var bodyGroup = new TableRowGroup();
@@ -381,9 +381,9 @@ namespace Community.PowerToys.Run.Plugin.QuickAI
 
                 foreach (var inline in ParseInlineMarkdown(cellText, textColor, _currentTheme == "dark" ? DarkCodeText : LightCodeText, _currentTheme == "dark" ? DarkCodeBg : LightCodeBg))
                 {
-                    if (isHeader && inline is Run headerRun)
+                    if (isHeader && inline is System.Windows.Documents.Run headerRun)
                     {
-                        paragraph.Inlines.Add(new Bold(new Run(headerRun.Text)) { Foreground = headerRun.Foreground });
+                        paragraph.Inlines.Add(new Bold(new System.Windows.Documents.Run(headerRun.Text)) { Foreground = headerRun.Foreground });
                     }
                     else
                     {
@@ -393,7 +393,7 @@ namespace Community.PowerToys.Run.Plugin.QuickAI
 
                 if (paragraph.Inlines.Count == 0)
                 {
-                    paragraph.Inlines.Add(new Run(string.Empty));
+                    paragraph.Inlines.Add(new System.Windows.Documents.Run(string.Empty));
                 }
 
                 var cell = new TableCell(paragraph)
