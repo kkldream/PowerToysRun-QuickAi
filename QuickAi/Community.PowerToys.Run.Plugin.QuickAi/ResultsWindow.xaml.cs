@@ -2,6 +2,7 @@
 using System;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -137,65 +138,291 @@ namespace Community.PowerToys.Run.Plugin.QuickAI
             var textColor = isDark ? DarkText : LightText;
             var codeTextColor = isDark ? DarkCodeText : LightCodeText;
             var codeBgColor = isDark ? DarkCodeBg : LightCodeBg;
+            var borderColor = isDark ? DarkBorder : LightBorder;
 
-            // Split by code blocks first (``` blocks)
-            var codeBlockPattern = @"```(\w*)\r?\n([\s\S]*?)```";
-            var parts = Regex.Split(text, codeBlockPattern);
+            var normalizedText = text.Replace("\r\n", "\n");
+            var lines = normalizedText.Split('\n');
+            var paragraphLines = new System.Collections.Generic.List<string>();
+            var codeLines = new System.Collections.Generic.List<string>();
+            var tableLines = new System.Collections.Generic.List<string>();
+            var inCodeBlock = false;
+            string? codeLanguage = null;
 
-            var currentPara = new Paragraph { Margin = new Thickness(0, 0, 0, 12) };
-            var i = 0;
-
-            while (i < parts.Length)
+            void FlushParagraph()
             {
-                // Check if this part is followed by code block content
-                if (i + 2 < parts.Length && IsCodeBlockLanguage(parts, i))
+                if (paragraphLines.Count == 0)
                 {
-                    // Flush current paragraph if it has content
-                    if (currentPara.Inlines.Count > 0)
+                    return;
+                }
+
+                var paragraphText = string.Join("\n", paragraphLines);
+                var paragraph = CreateParagraphBlock(paragraphText, textColor, codeTextColor, codeBgColor);
+                OutputDocument.Blocks.Add(paragraph);
+                paragraphLines.Clear();
+            }
+
+            void FlushCodeBlock()
+            {
+                if (codeLines.Count == 0)
+                {
+                    return;
+                }
+
+                var codeBlock = CreateCodeBlock(string.Join("\n", codeLines), codeLanguage ?? string.Empty, codeBgColor, codeTextColor, textColor);
+                OutputDocument.Blocks.Add(codeBlock);
+                codeLines.Clear();
+                codeLanguage = null;
+            }
+
+            void FlushTable()
+            {
+                if (tableLines.Count == 0)
+                {
+                    return;
+                }
+
+                var tableBlock = CreateTableBlock(tableLines, textColor, codeBgColor, borderColor, isDark);
+                if (tableBlock != null)
+                {
+                    OutputDocument.Blocks.Add(tableBlock);
+                }
+                else
+                {
+                    var fallbackParagraph = CreateParagraphBlock(string.Join("\n", tableLines), textColor, codeTextColor, codeBgColor);
+                    OutputDocument.Blocks.Add(fallbackParagraph);
+                }
+
+                tableLines.Clear();
+            }
+
+            foreach (var rawLine in lines)
+            {
+                var line = rawLine;
+                var trimmed = line.Trim();
+
+                if (trimmed.StartsWith("```", StringComparison.Ordinal))
+                {
+                    FlushTable();
+
+                    if (inCodeBlock)
                     {
-                        OutputDocument.Blocks.Add(currentPara);
-                        currentPara = new Paragraph { Margin = new Thickness(0, 0, 0, 12) };
+                        FlushCodeBlock();
+                        inCodeBlock = false;
+                    }
+                    else
+                    {
+                        FlushParagraph();
+                        inCodeBlock = true;
+                        codeLanguage = trimmed.Length > 3 ? trimmed.Substring(3).Trim() : string.Empty;
                     }
 
-                    // Parts[i+1] is language, parts[i+2] is code content
-                    var language = parts[i + 1];
-                    var code = parts[i + 2];
-
-                    // Create code block
-                    var codeBlock = CreateCodeBlock(code, language, codeBgColor, codeTextColor, textColor);
-                    OutputDocument.Blocks.Add(codeBlock);
-
-                    i += 3;
                     continue;
                 }
 
-                // Regular text - parse inline markdown
-                var inlines = ParseInlineMarkdown(parts[i], textColor, codeTextColor, codeBgColor);
-                foreach (var inline in inlines)
+                if (inCodeBlock)
                 {
-                    currentPara.Inlines.Add(inline);
+                    codeLines.Add(line);
+                    continue;
                 }
-                i++;
+
+                if (IsTableRow(line))
+                {
+                    FlushParagraph();
+                    tableLines.Add(line);
+                    continue;
+                }
+
+                if (tableLines.Count > 0)
+                {
+                    FlushTable();
+                }
+
+                paragraphLines.Add(line);
             }
 
-            if (currentPara.Inlines.Count > 0)
+            if (tableLines.Count > 0)
             {
-                OutputDocument.Blocks.Add(currentPara);
+                FlushTable();
             }
 
-            // Ensure at least one empty paragraph if no content
+            if (inCodeBlock)
+            {
+                FlushCodeBlock();
+            }
+
+            if (paragraphLines.Count > 0)
+            {
+                FlushParagraph();
+            }
+
             if (OutputDocument.Blocks.Count == 0)
             {
                 OutputDocument.Blocks.Add(new Paragraph());
             }
         }
 
-        private static bool IsCodeBlockLanguage(string[] parts, int index)
+        private Paragraph CreateParagraphBlock(string text, Color textColor, Color codeTextColor, Color codeBgColor)
         {
-            // Simple heuristic: if text before is short or ends with newline, likely code block
-            if (index >= parts.Length - 2) return false;
-            var before = parts[index];
-            return string.IsNullOrWhiteSpace(before) || before.EndsWith("\n") || before.EndsWith("\r");
+            var paragraph = new Paragraph
+            {
+                Margin = new Thickness(0, 0, 0, 12)
+            };
+
+            var inlines = ParseInlineMarkdown(text, textColor, codeTextColor, codeBgColor);
+            foreach (var inline in inlines)
+            {
+                paragraph.Inlines.Add(inline);
+            }
+
+            return paragraph;
+        }
+
+        private static bool IsTableRow(string line)
+        {
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                return false;
+            }
+
+            var trimmed = line.Trim();
+            return trimmed.Contains('|') && trimmed.Count(c => c == '|') >= 2;
+        }
+
+        private static bool IsSeparatorCell(string cell)
+        {
+            var trimmed = cell.Trim();
+            if (trimmed.Length == 0)
+            {
+                return false;
+            }
+
+            if (trimmed.StartsWith(":"))
+            {
+                trimmed = trimmed.Substring(1);
+            }
+
+            if (trimmed.EndsWith(":"))
+            {
+                trimmed = trimmed.Substring(0, trimmed.Length - 1);
+            }
+
+            return trimmed.Length > 0 && trimmed.All(c => c == '-');
+        }
+
+        private Table? CreateTableBlock(System.Collections.Generic.List<string> rawLines, Color textColor, Color codeBgColor, Color borderColor, bool isDark)
+        {
+            if (rawLines.Count < 2)
+            {
+                return null;
+            }
+
+            var rows = rawLines
+                .Select(ParseTableCells)
+                .Where(cells => cells.Count > 0)
+                .ToList();
+
+            if (rows.Count < 2)
+            {
+                return null;
+            }
+
+            var separatorRowIndex = rows.FindIndex(row => row.All(IsSeparatorCell));
+            if (separatorRowIndex != 1)
+            {
+                return null;
+            }
+
+            var columnCount = rows.Max(r => r.Count);
+            if (columnCount == 0)
+            {
+                return null;
+            }
+
+            var table = new Table
+            {
+                CellSpacing = 0,
+                Background = Brushes.Transparent
+            };
+
+            for (var i = 0; i < columnCount; i++)
+            {
+                table.Columns.Add(new TableColumn());
+            }
+
+            var headerGroup = new TableRowGroup();
+            headerGroup.Rows.Add(CreateTableRow(rows[0], columnCount, textColor, codeBgColor, borderColor, true));
+            table.RowGroups.Add(headerGroup);
+
+            var bodyGroup = new TableRowGroup();
+            for (var i = 2; i < rows.Count; i++)
+            {
+                var rowBackground = (i % 2 == 0)
+                    ? new SolidColorBrush(isDark ? Color.FromRgb(0x22, 0x22, 0x22) : Color.FromRgb(0xFB, 0xFB, 0xFB))
+                    : Brushes.Transparent;
+                bodyGroup.Rows.Add(CreateTableRow(rows[i], columnCount, textColor, rowBackground, borderColor, false));
+            }
+            table.RowGroups.Add(bodyGroup);
+
+            return table;
+        }
+
+        private TableRow CreateTableRow(System.Collections.Generic.IReadOnlyList<string> cells, int columnCount, Color textColor, Brush background, Color borderColor, bool isHeader)
+        {
+            var row = new TableRow();
+
+            for (var i = 0; i < columnCount; i++)
+            {
+                var cellText = i < cells.Count ? cells[i] : string.Empty;
+                var paragraph = new Paragraph
+                {
+                    Margin = new Thickness(0),
+                    LineHeight = 20
+                };
+
+                foreach (var inline in ParseInlineMarkdown(cellText, textColor, _currentTheme == "dark" ? DarkCodeText : LightCodeText, _currentTheme == "dark" ? DarkCodeBg : LightCodeBg))
+                {
+                    if (isHeader && inline is Run headerRun)
+                    {
+                        paragraph.Inlines.Add(new Bold(new Run(headerRun.Text)) { Foreground = headerRun.Foreground });
+                    }
+                    else
+                    {
+                        paragraph.Inlines.Add(inline);
+                    }
+                }
+
+                if (paragraph.Inlines.Count == 0)
+                {
+                    paragraph.Inlines.Add(new Run(string.Empty));
+                }
+
+                var cell = new TableCell(paragraph)
+                {
+                    Padding = new Thickness(10, 6, 10, 6),
+                    BorderBrush = new SolidColorBrush(borderColor),
+                    BorderThickness = new Thickness(0.5),
+                    Background = background
+                };
+
+                row.Cells.Add(cell);
+            }
+
+            return row;
+        }
+
+        private static System.Collections.Generic.List<string> ParseTableCells(string line)
+        {
+            var trimmed = line.Trim();
+            if (trimmed.StartsWith("|", StringComparison.Ordinal))
+            {
+                trimmed = trimmed.Substring(1);
+            }
+            if (trimmed.EndsWith("|", StringComparison.Ordinal))
+            {
+                trimmed = trimmed.Substring(0, trimmed.Length - 1);
+            }
+
+            return trimmed.Split('|').Select(cell => cell.Trim()).ToList();
         }
 
         private Section CreateCodeBlock(string code, string language, Color bgColor, Color codeColor, Color textColor)
